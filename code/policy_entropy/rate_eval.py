@@ -720,6 +720,47 @@ class _MeanAccumulator:
         return self.sums[name] / self.counts[name]
 
 
+def collect_prediction_records(trainer: Any, episode: Any, batch: Dict[str, Any],
+                               offset: int) -> list:
+    """Export the exact top-ranked rollout used by the MAX-pool evaluation."""
+    batcher = trainer.environment.batcher
+    multi = trainer.environment.has_multi_answers()
+    rollouts = batch["final_entities"].shape[1]
+    records = []
+    for b in range(batch["final_entities"].shape[0]):
+        r = int(batch["sorted_indices"][b, 0])
+        entities = batch["entity_trajectory"][b, r].tolist()
+        relations = batch["relation_trajectory"][b, r].tolist()
+        gold = (sorted(int(e) for e in episode.end_entities[b]) if multi
+                else [int(episode.end_entities[b * rollouts])])
+        question = batcher.translate_questions([episode.question_tokens[b]])[0]
+        entity_names = batcher.translate_entities(entities)
+        relation_names = batcher.translate_relations(relations)
+        raw_path = str(entity_names[0]) + "".join(
+            f" --[{rel}]--> {ent}" for ent, rel in zip(entity_names[1:], relation_names)
+        )
+        top_hit = bool(batch["answer_hits"][b, r])
+        if top_hit != bool(batch["hits_at_1"][b]):
+            raise RuntimeError("Top-ranked prediction disagrees with MAX-pool Hits@1.")
+        records.append({
+            "question_index": offset + b,
+            "question": str(question),
+            "question_tokens": np.asarray(episode.question_tokens[b]).tolist(),
+            "start_entity_id": int(entities[0]),
+            "start_entity": str(entity_names[0]),
+            "gold_answer_ids": gold,
+            "gold_answers": [str(x) for x in batcher.translate_entities(gold)],
+            "predicted_entity_id": int(batch["final_entities"][b, r]),
+            "predicted_answer": str(entity_names[-1]),
+            "entity_path_ids": entities,
+            "relation_path_ids": relations,
+            "raw_path": raw_path,
+            "hits_at_1": top_hit,
+            "reciprocal_rank": float(batch["reciprocal_ranks"][b]),
+        })
+    return records
+
+
 def evaluate_rate_mode(
     trainer: Any,
     sess: Any,
@@ -732,6 +773,7 @@ def evaluate_rate_mode(
     mode: str = "test",
     max_batches: Optional[int] = None,
     beam_width: Optional[int] = None,
+    prediction_records: Optional[list] = None,
 ) -> Dict[str, Any]:
     """Stream a complete evaluation split and return one common summary row."""
     valid_modes = {"tf_policy", "greedy", "topk", "numpy_policy", "deterministic_beam"}
@@ -784,6 +826,10 @@ def evaluate_rate_mode(
                 rng=rng,
                 relation_prior=relation_prior,
                 raw_action_counts=raw_action_counts,
+            )
+        if prediction_records is not None:
+            prediction_records.extend(
+                collect_prediction_records(trainer, episode, batch, question_count)
             )
         question_count += int(batch["final_entities"].shape[0])
 
