@@ -64,6 +64,7 @@ def preparse_rate_arguments(argv: List[str]) -> Tuple[argparse.Namespace, List[s
     parser.add_argument("--rate_compute_truncation_diagnostics", type=_str2bool, default=True)
     parser.add_argument("--rate_prior_alpha", type=float, default=1.0)
     parser.add_argument("--rate_max_batches", type=int, default=None)
+    parser.add_argument("--rate_print_predictions", type=_str2bool, default=None)
     rate_args, minerva_args = parser.parse_known_args(argv)
 
     if not rate_args.rate_top_k:
@@ -208,6 +209,13 @@ def main() -> None:
     rate_args, minerva_args = preparse_rate_arguments(sys.argv[1:])
     sys.argv = [sys.argv[0]] + minerva_args
     options = read_options()
+    # MINERVA applies YAML after argparse, so an explicit rate-only override
+    # must be applied after read_options(). Preserve the resolved configuration.
+    if rate_args.rate_print_predictions is not None:
+        options["print_predictions"] = rate_args.rate_print_predictions
+        with open(os.path.join(options["output_dir"], "config.json"), "w", encoding="utf-8") as out:
+            json.dump(options, out, indent=4, sort_keys=True)
+    logger.info("Rate prediction export enabled: %s", options.get("print_predictions", False))
     options, override_metadata = resolve_evaluation_overrides(
         options,
         test_rollouts=rate_args.rate_test_rollouts,
