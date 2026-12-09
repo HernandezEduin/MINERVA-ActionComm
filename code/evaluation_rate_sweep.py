@@ -185,6 +185,25 @@ def _build_trainer(options: Dict[str, Any], entity_vocab, relation_vocab, embedd
     )
 
 
+def _save_predictions(records, directory, label):
+    """Save machine-readable predictions and a MINERVA-style text report."""
+    os.makedirs(directory, exist_ok=True)
+    stem = os.path.join(directory, label)
+    with open(stem + ".jsonl", "w", encoding="utf-8") as out:
+        for record in records:
+            out.write(json.dumps(record, ensure_ascii=False) + "\n")
+    with open(stem + ".txt", "w", encoding="utf-8") as out:
+        for record in records:
+            out.write(f"{record['question']}\n")
+            out.write(f"Start Entity:     {record['start_entity']}\n")
+            out.write(f"Gold Answer:      {', '.join(record['gold_answers'])}\n")
+            out.write(f"Predicted Ans:    {record['predicted_answer']}\n")
+            out.write(f"Path (Raw):       {record['raw_path']}\n")
+            out.write(f"Solved (Hit@1):   {record['hits_at_1']}\n")
+            out.write("\n" + "=" * 40 + "\n")
+    return stem + ".jsonl"
+
+
 def main() -> None:
     rate_args, minerva_args = preparse_rate_arguments(sys.argv[1:])
     sys.argv = [sys.argv[0]] + minerva_args
@@ -265,6 +284,7 @@ def main() -> None:
                 requested_modes.append(("tf_policy", None))
 
             for action_mode, top_k in requested_modes:
+                records = [] if options.get('print_predictions', False) else None
                 summary = evaluate_rate_mode(
                     trainer=trainer,
                     sess=sess,
@@ -277,7 +297,14 @@ def main() -> None:
                     mode="test",
                     max_batches=rate_args.rate_max_batches,
                     beam_width=rate_args.rate_beam_width,
+                    prediction_records=records,
                 )
+                if records is not None:
+                    label = f'top_{top_k}' if action_mode == 'topk' else action_mode
+                    prediction_path = _save_predictions(
+                        records, os.path.join(options['output_dir'], 'rate_sweep', 'predictions'), label
+                    )
+                    logger.info('Saved %d predictions to %s', len(records), prediction_path)
                 summary["dataset"] = _dataset_name(options)
                 summary.update(
                     {
